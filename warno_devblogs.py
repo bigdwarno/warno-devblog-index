@@ -488,7 +488,7 @@ def render(posts: list[dict]) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output-dir", type=Path, default=Path("site"))
+    parser.add_argument("--output-dir", type=Path, default=Path("docs"))
     parser.add_argument("--count", type=int, default=100, help="posts requested per API page (1-100)")
     parser.add_argument("--tagger", choices=("laya", "heuristic"), default="laya",
                         help="tag articles with local Laya decisions (default) or the heuristic fallback")

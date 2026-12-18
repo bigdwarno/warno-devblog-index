@@ -1,6 +1,6 @@
 # WARNO Devblogs Index
 
-Fetch WARNO Steam news and create `site/articles.json` plus a searchable `site/index.html`.
+Fetch WARNO Steam news and create `docs/articles.json` plus a searchable `docs/index.html`.
 
 ## Run with Laya
 
@@ -15,7 +15,7 @@ For Bash or Zsh, activate with `source .venv/bin/activate` instead.
 
 For CPU-only PyTorch, use `uv pip install --torch-backend=cpu -r requirements-laya.txt` instead.
 
-The first run downloads Laya's local model checkpoint. For each article, it predicts the article type and scores the hardcoded division and DLC tags. Tags meeting the probability cutoff are attached to the article; division-to-DLC mappings add the owning DLC tag automatically. The raw per-tag scores are included in `site/articles.json` for review.
+The first run downloads Laya's local model checkpoint. For each article, it predicts the article type and scores the hardcoded division and DLC tags. Tags meeting the probability cutoff are attached to the article; division-to-DLC mappings add the owning DLC tag automatically. The raw per-tag scores are included in `docs/articles.json` for review.
 
 ```sh
 python3 warno_devblogs.py --tag-threshold 0.65
