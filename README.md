@@ -1,15 +1,22 @@
-Here is my prompt:
+# WARNO Devblogs Index
 
+Fetch WARNO Steam news and create `site/articles.json` plus a searchable `site/index.html`.
+
+## Run with Laya
+
+```sh
+uv venv --python 3.12
+uv pip install --torch-backend=auto -r requirements-laya.txt
+.venv/bin/python warno_devblogs.py
 ```
-OK; lets start from scratch. What we want to do is:
 
-1. Take the list of cannonical names from waryes and hardcode it in the python file as a list of tags. In addition add to the list  DLC tags taken from this page: https://store.steampowered.com/dlc/1611600/WARNO/
+For CPU-only PyTorch, use `uv pip install --torch-backend=cpu -r requirements-laya.txt` instead.
 
-- in addition create a mapping of which divisions are in which dlcs.
+The first run downloads Laya's local model checkpoint. For each article, it predicts the article type and scores the hardcoded division and DLC tags. Tags meeting the probability cutoff are attached to the article; division-to-DLC mappings add the owning DLC tag automatically. The raw per-tag scores are included in `site/articles.json` for review.
 
-2. Do a fuzzy search whether each division is mentioned in a given article json; if so add a division tag. If it is a DLC division, add the DLC tag as well.
-3. Allow searching for tags and selecting multiple tags in the resulting HTML
+```sh
+python3 warno_devblogs.py --tag-threshold 0.65
+python3 warno_devblogs.py --tagger heuristic
 ```
 
-
-I'm now thinking I should use something like Laya: https://www.datacamp.com/blog/top-open-source-jev-alternatives?dc_referrer=https%3A%2F%2Fwww.google.com%2F the idea behind that library would be to quickly answer questions about each article, like is this tag appropriate for it?
+`--tagger heuristic` runs the older rule-based fallback without installing Laya. The HTML index supports text search and selecting multiple tags.

@@ -1,0 +1,2 @@
+# Install into the same environment used to run warno_devblogs.py.
+laya>=0.6.0

@@ -13,6 +13,7 @@ import json
 import re
 import sys
 import time
+import unicodedata
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -110,20 +111,21 @@ DIVISION_ALIASES = {
 
 
 def normalize(value: str) -> str:
-    value = value.upper().replace("’", "'").replace("É", "E").replace("È", "E")
+    value = unicodedata.normalize("NFKD", value.upper().replace("’", "'"))
+    value = "".join(char for char in value if not unicodedata.combining(char))
     value = re.sub(r"[^A-Z0-9]+", " ", value)
     value = re.sub(r"\b(\d+)(ST|ND|RD|TH)\b", r"\1\2", value)
     return re.sub(r"\s+", " ", value).strip()
 
 
 def find_divisions(article_text: str) -> list[str]:
-    """Match canonical names by exact normalized phrase or close fuzzy window."""
+    """Find lexical candidates cheaply; Laya verifies whether each candidate applies."""
     text = normalize(article_text)
-    words = text.split()
+    article_words = set(text.split())
+    generic = {"DIVISION", "BRIGADE", "REGIMENT", "BATTALION", "GROUP", "CORPS", "THE", "OF"}
     found = set()
     for canonical in DIVISIONS:
-        target = normalize(canonical)
-        aliases = {target}
+        aliases = {normalize(canonical)}
         for alias, replacement in DIVISION_ALIASES.items():
             if replacement == canonical:
                 aliases.add(normalize(alias))
@@ -131,15 +133,9 @@ def find_divisions(article_text: str) -> list[str]:
             if re.search(r"(?<!\w)" + re.escape(alias) + r"(?!\w)", text):
                 found.add(canonical)
                 break
-            needle = alias.split()
-            if len(needle) < 2:
-                continue
-            width = len(needle)
-            close = any(
-                difflib.SequenceMatcher(None, " ".join(words[i:i + width]), alias).ratio() >= 0.88
-                for i in range(max(0, len(words) - width + 1))
-            )
-            if close:
+            anchors = set(alias.split()) - generic
+            shared = anchors & article_words
+            if len(anchors) >= 2 and len(shared) >= 2 and len(shared) / len(anchors) >= 0.5:
                 found.add(canonical)
                 break
     return sorted(found)
@@ -147,6 +143,13 @@ def find_divisions(article_text: str) -> list[str]:
 
 def plain_text(markup: str) -> str:
     return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]*>", " ", markup))).strip()
+
+
+def publication_date(value) -> str:
+    """Accept both Steam's Unix timestamps and dates from a saved JSON export."""
+    if isinstance(value, (int, float)) or str(value).isdigit():
+        return dt.datetime.fromtimestamp(int(value), dt.timezone.utc).date().isoformat()
+    return dt.date.fromisoformat(str(value)[:10]).isoformat()
 
 
 def classify(item: dict) -> dict:
@@ -168,8 +171,7 @@ def classify(item: dict) -> dict:
         if normalize(dlc) in searchable:
             dlcs.add(dlc)
 
-    timestamp = int(item.get("date", 0))
-    date = dt.datetime.fromtimestamp(timestamp, dt.timezone.utc).date().isoformat()
+    date = publication_date(item.get("date", 0))
     return {
         "gid": item.get("gid", ""),
         "title": title,
@@ -190,6 +192,9 @@ def classify_with_laya(item: dict, agent, threshold: float) -> dict:
     contents = item.get("contents", "")
     article = plain_text(contents)
     state = {"title": title, "article": article}
+    searchable = normalize(title + " " + article)
+    division_candidates = find_divisions(title + " " + article)
+    direct_dlc_candidates = {name for name in DLC_TAGS if normalize(name) in searchable}
     questions = {
         "article_type": {
             "type": "choice",
@@ -203,25 +208,25 @@ def classify_with_laya(item: dict, agent, threshold: float) -> dict:
     }
     division_questions = {}
     dlc_questions = {}
-    for i, name in enumerate(DIVISIONS):
+    for i, name in enumerate(division_candidates):
         key = f"division_{i}"
         division_questions[key] = name
         questions[key] = {
             "type": "noul",
             "instructions": (
                 f"Does this article explicitly mention or substantially discuss the WARNO division "
-                f"{name!r}? Count clear spelling, abbreviation, and translation variants as a match. "
-                "Do not count a generic reference to a similar military formation."
+                f"{name!r}? Count clear spelling, abbreviation, or translated-name variants. "
+                "Ignore generic references to similar formations."
             ),
         }
-    for i, name in enumerate(DLC_TAGS):
+    for i, name in enumerate(sorted(direct_dlc_candidates, key=str.casefold)):
         key = f"dlc_{i}"
         dlc_questions[key] = name
         questions[key] = {
             "type": "noul",
             "instructions": (
-                f"Is this article specifically about, announcing, previewing, or discussing the WARNO DLC "
-                f"{name!r}? A passing mention is not enough."
+                f"Is this article specifically about or announcing WARNO DLC {name!r}? "
+                "A passing mention is not enough."
             ),
         }
 
@@ -241,11 +246,10 @@ def classify_with_laya(item: dict, agent, threshold: float) -> dict:
     # A mapped division always carries its owning DLC tag, even if the article
     # discusses the division without naming the DLC product.
     dlcs.update(DIVISION_DLC[name] for name in divisions if name in DIVISION_DLC)
-    timestamp = int(item.get("date", 0))
     return {
         "gid": item.get("gid", ""), "title": title,
         "url": item.get("url", STEAM_HUB),
-        "date": dt.datetime.fromtimestamp(timestamp, dt.timezone.utc).date().isoformat(),
+        "date": publication_date(item.get("date", 0)),
         "type": post_type, "divisions": divisions,
         "dlc": sorted(dlcs, key=str.casefold),
         "tags": sorted({post_type, *divisions, *dlcs}, key=str.casefold),
@@ -349,7 +353,7 @@ def main() -> int:
         try:
             import laya
         except ImportError:
-            print("Laya is not installed. Run: python3 -m pip install -r requirements-laya.txt", file=sys.stderr)
+            print("Laya is not installed. See README.md for the uv setup commands.", file=sys.stderr)
             return 1
         print("Loading Laya model (first run downloads model weights)...", file=sys.stderr)
         agent = laya.Agent()
