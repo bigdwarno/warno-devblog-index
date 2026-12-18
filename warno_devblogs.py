@@ -17,6 +17,7 @@ import unicodedata
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 APP_ID = 1611600
@@ -142,7 +143,155 @@ def find_divisions(article_text: str) -> list[str]:
 
 
 def plain_text(markup: str) -> str:
-    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]*>", " ", markup))).strip()
+    text = html.unescape(re.sub(r"<[^>]*>", " ", markup))
+    text = re.sub(r"\[img\].*?\[/img\]", " ", text, flags=re.I | re.S)
+    text = re.sub(r"\[[^\]]+\]", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def steam_summary_html(markup: str, limit: int = 500) -> str:
+    """Convert common Steam BBCode formatting to safe HTML for the preview."""
+    source = html.unescape(re.sub(r"<[^>]*>", " ", markup))
+    token_re = re.compile(
+        r"\[(?P<close>/)?(?P<tag>b|i|u|s|strike|spoiler|quote|h1|h2|h3|url|"
+        r"list|olist|\*|img|hr|code|noparse|video|previewimg|previewicon|"
+        r"screenshot|previewyoutube|clear|p|pullquote|table|tr|th|td)"
+        r"(?:[ =](?P<arg>[^\]]*))?\]", re.I
+    )
+    html_tags = {"b": "strong", "i": "em", "u": "u", "s": "s", "strike": "s",
+                 "spoiler": "span", "quote": "blockquote", "h1": "strong",
+                 "h2": "strong", "h3": "strong", "list": "ul", "olist": "ol",
+                 "code": "code", "table": "table", "tr": "tr", "th": "th", "td": "td",
+                 "p": "p", "pullquote": "blockquote"}
+    output, stack, visible = [], [], 0
+
+    def append_text(value: str) -> bool:
+        nonlocal visible
+        if not value:
+            return visible >= limit
+        value = re.sub(r"\s+", " ", value)
+        remaining = limit - visible
+        if remaining <= 0:
+            return True
+        clipped = value[:remaining]
+        output.append(html.escape(clipped))
+        visible += len(clipped)
+        return len(value) > len(clipped) or visible >= limit
+
+    cursor = 0
+    for match in token_re.finditer(source):
+        if visible >= limit:
+            break
+        if append_text(source[cursor:match.start()]):
+            break
+        tag = match.group("tag").lower()
+        closing = bool(match.group("close"))
+        argument = match.group("arg") or ""
+        cursor = match.end()
+        if tag == "img" and not closing:
+            end = re.search(r"\[/img\]", source[cursor:], re.I)
+            if end:
+                image_url = source[cursor:cursor + end.start()].strip()
+                if image_url.startswith("{STEAM_CLAN_IMAGE}/"):
+                    image_url = "https://clan.cloudflare.steamstatic.com/images/" + image_url.split("/", 1)[1]
+                parsed = urlsplit(image_url)
+                if parsed.scheme == "https" and parsed.hostname and not parsed.username:
+                    output.append(f'<img src="{html.escape(image_url, quote=True)}" alt="" loading="lazy" decoding="async">')
+                    visible += 400
+                cursor += end.end()
+            continue
+        if tag == "video" and not closing:
+            video_url = ""
+            for parameter in argument.split(";"):
+                if parameter.strip().lower().startswith("mp4="):
+                    video_url = parameter.split("=", 1)[1].strip()
+                    break
+            parsed = urlsplit(video_url)
+            if video_url and parsed.scheme == "https" and parsed.hostname and not parsed.username:
+                output.append(f'<video controls muted preload="none" src="{html.escape(video_url, quote=True)}"></video>')
+                visible += 400
+            continue
+        if tag in {"previewimg", "previewicon", "screenshot", "previewyoutube"}:
+            # Steam-specific gallery/video widgets need Steam's rendering service;
+            # keep their human-readable caption when one is present and skip the widget syntax.
+            if not closing:
+                stack.append((tag, "span"))
+                output.append("<span>")
+            else:
+                for i in range(len(stack) - 1, -1, -1):
+                    if stack[i][0] == tag:
+                        output.append("</span>")
+                        del stack[i:]
+                        break
+            continue
+        if tag == "hr":
+            if not closing:
+                output.append("<hr>")
+            continue
+        if tag in {"noparse", "clear"}:
+            if tag == "noparse" and not closing:
+                end = re.search(r"\[/noparse\]", source[cursor:], re.I)
+                if end:
+                    if append_text(source[cursor:cursor + end.start()]):
+                        break
+                    cursor += end.end()
+            continue
+        if tag == "*":
+            if not closing:
+                if stack and stack[-1][0] == "*":
+                    output.append("</li>")
+                    stack.pop()
+                output.append("<li>")
+                stack.append((tag, "li"))
+            continue
+        if tag == "url":
+            if closing:
+                for i in range(len(stack) - 1, -1, -1):
+                    if stack[i][0] == "url":
+                        output.append("</a>")
+                        del stack[i:]
+                        break
+            else:
+                href = argument.strip()
+                if href.startswith(("https://", "http://")):
+                    output.append(f'<a href="{html.escape(href, quote=True)}" rel="noopener" target="_blank">')
+                    stack.append((tag, "a"))
+            continue
+        html_tag = html_tags.get(tag)
+        if not html_tag:
+            continue
+        if closing:
+            for i in range(len(stack) - 1, -1, -1):
+                if stack[i][0] == tag:
+                    while len(stack) > i:
+                        _, open_tag = stack.pop()
+                        output.append(f"</{open_tag}>")
+                    break
+        else:
+            output.append(f'<{html_tag} class="spoiler">' if tag == "spoiler" else f"<{html_tag}>")
+            stack.append((tag, html_tag))
+    else:
+        append_text(source[cursor:])
+    while stack:
+        _, open_tag = stack.pop()
+        output.append(f"</{open_tag}>")
+    if visible >= limit:
+        output.append("…")
+    return "".join(output)
+
+
+def is_warno_announcement(item: dict) -> bool:
+    """Keep first-party WARNO community announcements, discard syndicated news."""
+    url = urlsplit(item.get("url", ""))
+    host = url.netloc.lower().split(":", 1)[0]
+    path = url.path.lower()
+    if host == "steamstore-a.akamaihd.net":
+        return path.startswith("/news/externalpost/steam_community_announcements/")
+    if host == "store.steampowered.com":
+        return path.startswith(f"/news/app/{APP_ID}/")
+    if host == "steamcommunity.com":
+        return path.startswith(f"/games/{APP_ID}/announcements/detail/")
+    return False
 
 
 def publication_date(value) -> str:
@@ -272,7 +421,8 @@ def fetch_all(page_size: int, agent=None, threshold: float = 0.65) -> list[dict]
             break
         for post in fresh:
             seen.add(post.get("gid"))
-            posts.append(classify_with_laya(post, agent, threshold) if agent else classify(post))
+            if is_warno_announcement(post):
+                posts.append(classify_with_laya(post, agent, threshold) if agent else classify(post))
         if len(batch) < page_size:
             break
         oldest = min(int(post.get("date", 0)) for post in batch)
@@ -292,6 +442,7 @@ h1{margin-bottom:.2rem}.muted{color:#667085}.controls{display:flex;flex-wrap:wra
 input,select{font:inherit;padding:.55rem;border:1px solid #aaa;border-radius:6px}
 .card{border:1px solid #ddd;border-radius:8px;padding:1rem;margin:.75rem 0}.card h2{font-size:1.15rem;margin:0 0 .4rem}
 .tags{display:flex;flex-wrap:wrap;gap:.35rem;margin-top:.6rem}.tag{background:#edf1f5;border-radius:99px;padding:.1rem .55rem;font-size:.85rem}
+.summary img,.summary video{max-width:100%;max-height:180px;height:auto;object-fit:contain;vertical-align:middle}.summary blockquote{margin:.5rem 0;padding-left:.8rem;border-left:3px solid #ccd2da}
 .hidden{display:none}a{color:#1454a0}
 </style>
 <h1>WARNO Devblogs Index</h1><p class="muted">Generated __GENERATED__. Filter by title, division, article type, or DLC.</p>
@@ -318,7 +469,7 @@ def render(posts: list[dict]) -> str:
     cards = []
     for post in posts:
         tags = post["tags"]
-        visible_text = html.escape(plain_text(post["contents"])[:500])
+        visible_text = steam_summary_html(post["contents"], 500)
         card = (
             f'<article class="card" data-type="{html.escape(post["type"], quote=True)}" '
             f'data-divisions="{html.escape("|".join(post["divisions"]), quote=True)}" '
@@ -328,7 +479,7 @@ def render(posts: list[dict]) -> str:
             f'<h2><a href="{html.escape(post["url"], quote=True)}" target="_blank" rel="noopener">'
             f'{html.escape(post["title"])}</a></h2><div class="muted">{post["date"]}</div><div class="tags">'
             + "".join(f'<span class="tag">{html.escape(tag)}</span>' for tag in tags)
-            + f'</div><p>{visible_text}</p></article>'
+            + f'</div><div class="summary">{visible_text}</div></article>'
         )
         cards.append(card)
     generated = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")

@@ -5,10 +5,13 @@ Fetch WARNO Steam news and create `site/articles.json` plus a searchable `site/i
 ## Run with Laya
 
 ```sh
-uv venv --python 3.12
+uv venv
 uv pip install --torch-backend=auto -r requirements-laya.txt
-.venv/bin/python warno_devblogs.py
+source .venv/bin/activate.fish  # Fish shell
+python warno_devblogs.py
 ```
+
+For Bash or Zsh, activate with `source .venv/bin/activate` instead.
 
 For CPU-only PyTorch, use `uv pip install --torch-backend=cpu -r requirements-laya.txt` instead.
 
