@@ -37,7 +37,10 @@ python warno_devblogs.py --tag-threshold 0.75
 ```
 
 Each accepted tag is logged to stderr with Jev's yes probability. Dates are read from Steam, and
-the HTML index supports text search and selecting multiple tags.
+the HTML index supports text search and selecting multiple tags. Jev responses are cached in the
+Git-ignored `.cache/jev-responses.json`, keyed by article text and the full question definitions.
+Repeated runs reuse cached responses; changing any question definition discards the old cache.
+Cached results can be rendered without an API key. A cache miss requires `TYPESAFE_API_KEY`.
 
 ## One article
 

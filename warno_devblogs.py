@@ -7,7 +7,9 @@ Requires a TypeSafe API key in TYPESAFE_API_KEY (or the project .env file).
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import datetime as dt
+import hashlib
 import html
 import json
 import os
@@ -26,7 +28,9 @@ APP_ID = 1611600
 API_URL = "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/"
 STEAM_HUB = f"https://store.steampowered.com/news/app/{APP_ID}"
 TEST_ARTICLE_TITLE = "Nemesis #4: Capital Defence in Action"
-TAG_THRESHOLD = 0.7
+TAG_THRESHOLD = 0.85
+JEV_MODEL = "jev-latest"
+CACHE_PATH = Path(__file__).with_name(".cache") / "jev-responses.json"
 # Canonical division tags, transcribed from the WARYES divisions catalog.
 # This is deliberately data, not a broad regex, so tags remain stable across runs.
 DIVISIONS = [
@@ -397,58 +401,127 @@ def article_questions() -> tuple[dict, dict[str, str], dict[str, str]]:
     return questions, division_ids, dlc_ids
 
 
-def tag_with_jev(items: list[dict], client: TypeSafeClient, threshold: float) -> list[dict]:
+def load_jev_cache(path: Path, question_fingerprint: str) -> dict:
+    empty = {"question_fingerprint": question_fingerprint, "responses": {}}
+    if not path.exists():
+        return empty
+    try:
+        stored = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        print(f"Ignoring unreadable Jev cache {path}: {error}", file=sys.stderr)
+        return empty
+    if not isinstance(stored, dict):
+        print(f"Ignoring invalid Jev cache data in {path}.", file=sys.stderr)
+        return empty
+    if stored.get("question_fingerprint") != question_fingerprint:
+        print("Jev questions changed; discarding the saved response cache.", file=sys.stderr)
+        return empty
+    if not isinstance(stored.get("responses"), dict):
+        print(f"Ignoring invalid Jev cache entries in {path}.", file=sys.stderr)
+        return empty
+    return stored
+
+
+def save_jev_cache(path: Path, cache: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = path.with_name(path.name + ".tmp")
+    temporary_path.write_text(json.dumps(cache, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    temporary_path.replace(path)
+
+
+def tag_with_jev(items: list[dict], threshold: float, cache_path: Path = CACHE_PATH) -> list[dict]:
     questions, division_ids, dlc_ids = article_questions()
+    question_spec = {
+        key: question.model_dump(mode="json", exclude_none=True)
+        for key, question in questions.items()
+    }
+    fingerprint_source = json.dumps(
+        {"model": JEV_MODEL, "questions": question_spec},
+        ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+    )
+    question_fingerprint = hashlib.sha256(fingerprint_source.encode("utf-8")).hexdigest()
+    cache = load_jev_cache(cache_path, question_fingerprint)
+    save_jev_cache(cache_path, cache)
     canonical_dlc_map = {
         DIVISION_CANONICAL.get(name, name): dlc for name, dlc in DIVISION_DLC.items()
     }
     tagged = []
-    for item in items:
-        title = item.get("title", "")
-        contents = item.get("contents", "")
-        body = plain_text(contents)
-        response = client.system_one(state={"title": title, "article_text": body}, questions=questions)
-        division_scores = {division_ids[key]: response.nouls[key].noul for key in division_ids}
-        dlc_scores = {dlc_ids[key]: response.nouls[key].noul for key in dlc_ids}
-        divisions = sorted((name for name, score in division_scores.items() if score >= threshold), key=str.casefold)
-        explicit_dlcs = sorted((name for name, score in dlc_scores.items() if score >= threshold), key=str.casefold)
-        dlcs = sorted(set(explicit_dlcs) | {canonical_dlc_map[name] for name in divisions if name in canonical_dlc_map},
-                      key=str.casefold)
-        division_evidence = {name: {"source": "jev", "yes_probability": score}
-                             for name, score in division_scores.items() if score >= threshold}
-        dlc_evidence = {name: {"source": "jev" if name in explicit_dlcs else "division_mapping",
-                               "yes_probability": dlc_scores.get(name)} for name in dlcs}
-        for division in divisions:
+    with ExitStack() as stack:
+        client = None
+        for item in items:
+            title = item.get("title", "")
+            contents = item.get("contents", "")
+            body = plain_text(contents)
+            state = {"title": title, "article_text": body}
+            state_key = hashlib.sha256(json.dumps(
+                state, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+            ).encode("utf-8")).hexdigest()
+            answers = cache["responses"].get(state_key)
+            if not isinstance(answers, dict) or set(answers) != set(questions):
+                answers = None
+            if answers is None:
+                if client is None:
+                    if not os.environ.get("TYPESAFE_API_KEY"):
+                        raise RuntimeError("TYPESAFE_API_KEY is missing and a Jev cache miss needs an API request.")
+                    client = stack.enter_context(TypeSafeClient(model=JEV_MODEL))
+                response = client.system_one(state=state, questions=questions)
+                answers = {
+                    key: {"type": "noul", "noul": response.nouls[key].noul}
+                    for key in (*division_ids, *dlc_ids)
+                }
+                type_answer = response.choices["article_type"]
+                answers["article_type"] = {
+                    "type": "choice", "choice": type_answer.choice,
+                    "probabilities": dict(type_answer.probabilities),
+                    "confidence": type_answer.confidence,
+                }
+                cache["responses"][state_key] = answers
+                save_jev_cache(cache_path, cache)
+                cache_status = "JEV"
+            else:
+                cache_status = "CACHE"
+            print(f"{cache_status} {publication_date(item.get('date', 0))} | {title}", file=sys.stderr)
+            division_scores = {division_ids[key]: answers[key]["noul"] for key in division_ids}
+            dlc_scores = {dlc_ids[key]: answers[key]["noul"] for key in dlc_ids}
+            divisions = sorted((name for name, score in division_scores.items() if score >= threshold), key=str.casefold)
+            explicit_dlcs = sorted((name for name, score in dlc_scores.items() if score >= threshold), key=str.casefold)
+            dlcs = sorted(set(explicit_dlcs) | {canonical_dlc_map[name] for name in divisions if name in canonical_dlc_map},
+                          key=str.casefold)
+            division_evidence = {name: {"source": "jev", "yes_probability": score}
+                                 for name, score in division_scores.items() if score >= threshold}
+            dlc_evidence = {name: {"source": "jev" if name in explicit_dlcs else "division_mapping",
+                                   "yes_probability": dlc_scores.get(name)} for name in dlcs}
+            for division in divisions:
+                print(
+                    f"TAG {publication_date(item.get('date', 0))} | {title} | {division} | "
+                    f"yes_probability={division_scores[division]:.4f}",
+                    file=sys.stderr,
+                )
+            for dlc in dlcs:
+                print(
+                    f"TAG {publication_date(item.get('date', 0))} | {title} | {dlc} | "
+                    f"yes_probability={dlc_scores.get(dlc, 0.0):.4f}"
+                    + (" (inherited from division)" if dlc not in explicit_dlcs else ""),
+                    file=sys.stderr,
+                )
+            type_answer = answers["article_type"]
+            post_type = "other news" if type_answer["choice"] == "other_news" else type_answer["choice"]
             print(
-                f"TAG {publication_date(item.get('date', 0))} | {title} | {division} | "
-                f"yes_probability={division_scores[division]:.4f}",
+                f"TAG {publication_date(item.get('date', 0))} | {title} | {post_type} | "
+                f"probability={type_answer['probabilities'][type_answer['choice']]:.4f}",
                 file=sys.stderr,
             )
-        for dlc in dlcs:
-            print(
-                f"TAG {publication_date(item.get('date', 0))} | {title} | {dlc} | "
-                f"yes_probability={dlc_scores.get(dlc, 0.0):.4f}"
-                + (" (inherited from division)" if dlc not in explicit_dlcs else ""),
-                file=sys.stderr,
-            )
-        type_answer = response.choices["article_type"]
-        post_type = "other news" if type_answer.choice == "other_news" else type_answer.choice
-        print(
-            f"TAG {publication_date(item.get('date', 0))} | {title} | {post_type} | "
-            f"probability={type_answer.probabilities[type_answer.choice]:.4f}",
-            file=sys.stderr,
-        )
-        tagged.append({
-            "gid": item.get("gid", ""), "title": title,
-            "url": item.get("url", STEAM_HUB),
-            "date": publication_date(item.get("date", 0)),
-            "type": post_type, "divisions": divisions, "dlc": dlcs,
-            "tags": sorted({post_type, *divisions, *dlcs}, key=str.casefold),
-            "tag_scores": {"divisions": division_scores, "dlc": dlc_scores,
-                           "article_type": type_answer.probabilities},
-            "tag_evidence": {"divisions": division_evidence, "dlc": dlc_evidence},
-            "author": item.get("author", ""), "contents": contents,
-        })
+            tagged.append({
+                "gid": item.get("gid", ""), "title": title,
+                "url": item.get("url", STEAM_HUB),
+                "date": publication_date(item.get("date", 0)),
+                "type": post_type, "divisions": divisions, "dlc": dlcs,
+                "tags": sorted({post_type, *divisions, *dlcs}, key=str.casefold),
+                "tag_scores": {"divisions": division_scores, "dlc": dlc_scores,
+                               "article_type": type_answer["probabilities"]},
+                "tag_evidence": {"divisions": division_evidence, "dlc": dlc_evidence},
+                "author": item.get("author", ""), "contents": contents,
+            })
     return sorted(tagged, key=lambda post: (post["date"], post["title"]), reverse=True)
 
 
@@ -545,9 +618,6 @@ def main() -> int:
         parser.error("--count must be between 1 and 100")
     if not 0.0 <= args.tag_threshold <= 1.0:
         parser.error("--tag-threshold must be between 0 and 1")
-    if not os.environ.get("TYPESAFE_API_KEY"):
-        print("TYPESAFE_API_KEY is missing. Add it to the project .env file or your environment.", file=sys.stderr)
-        return 1
     if args.test_mode:
         archive_path = args.output_dir / "articles.json"
         try:
@@ -568,8 +638,7 @@ def main() -> int:
             print(f"Steam news fetch failed: {error}", file=sys.stderr)
             return 1
     try:
-        with TypeSafeClient(model="jev-latest") as client:
-            posts = tag_with_jev(items, client, args.tag_threshold)
+        posts = tag_with_jev(items, args.tag_threshold)
     except Exception as error:
         print(f"Jev tagging failed: {error}", file=sys.stderr)
         return 1

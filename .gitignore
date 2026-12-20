@@ -1,6 +1,7 @@
 __pycache__/warno_devblogs.cpython-314.pyc
 site/articles.json
 .venv/
+.cache/
 .env
 .env.*
 !.env.example
