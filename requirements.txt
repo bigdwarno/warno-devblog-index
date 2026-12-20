@@ -1,1 +1,2 @@
-rapidfuzz>=3.0
+python-dotenv>=1.0
+typesafe-sdk>=0.7.6

@@ -2,7 +2,7 @@
 """Fetch WARNO Steam news and create a searchable, tag-filterable HTML index.
 
 Run: python3 warno_devblogs.py [--output-dir docs] [--count 100]
-Requires RapidFuzz (install with `uv pip install -r requirements.txt`).
+Requires a TypeSafe API key in TYPESAFE_API_KEY (or the project .env file).
 """
 from __future__ import annotations
 
@@ -10,22 +10,23 @@ import argparse
 import datetime as dt
 import html
 import json
+import os
 import re
 import sys
 import time
-import unicodedata
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
-from rapidfuzz import fuzz
+from dotenv import load_dotenv
+from typesafe_sdk import Choice, Noul, TypeSafeClient
 
 APP_ID = 1611600
 API_URL = "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/"
 STEAM_HUB = f"https://store.steampowered.com/news/app/{APP_ID}"
 TEST_ARTICLE_TITLE = "Nemesis #4: Capital Defence in Action"
-FUZZY_THRESHOLD = 88.0
+TAG_THRESHOLD = 0.7
 # Canonical division tags, transcribed from the WARYES divisions catalog.
 # This is deliberately data, not a broad regex, so tags remain stable across runs.
 DIVISIONS = [
@@ -347,104 +348,104 @@ DIVISION_CANONICAL = {
 }
 
 
-def normalize_for_match(value: str) -> str:
-    value = unicodedata.normalize("NFKD", value.casefold())
-    value = "".join(char for char in value if not unicodedata.combining(char))
-    value = re.sub(r"[^a-z0-9]+", " ", value)
-    return re.sub(r"\s+", " ", value).strip()
+def canonical_divisions() -> list[str]:
+    return sorted({DIVISION_CANONICAL.get(name, name) for name in DIVISIONS}, key=str.casefold)
 
 
-def best_phrase_match(phrase: str, article_text: str) -> tuple[float, str]:
-    """Return the best exact/fuzzy token-window match for a tag phrase."""
-    target = normalize_for_match(phrase)
-    if not target:
-        return 0.0, ""
-    padded_text = f" {article_text} "
-    if f" {target} " in padded_text:
-        return 100.0, phrase
-    target_words = target.split()
-    # Short acronyms and generic names must match exactly to avoid accidental tags.
-    if len(target) < 9 or len(target_words) < 2:
-        return 0.0, ""
-    words = article_text.split()
-    best_score, best_text = 0.0, ""
-    for width in range(max(1, len(target_words) - 2), len(target_words) + 3):
-        for start in range(max(0, len(words) - width + 1)):
-            candidate = " ".join(words[start:start + width])
-            score = fuzz.ratio(target, candidate)
-            if score > best_score:
-                best_score, best_text = score, candidate
-    return best_score, best_text
+def division_aliases() -> dict[str, list[str]]:
+    aliases: dict[str, set[str]] = {name: set() for name in canonical_divisions()}
+    for name in DIVISIONS:
+        canonical = DIVISION_CANONICAL.get(name, name)
+        if name != canonical:
+            aliases[canonical].add(name)
+        aliases[canonical].update(DIVISION_MATCH_ALIASES.get(name, ()))
+    return {name: sorted(values, key=str.casefold) for name, values in aliases.items()}
 
 
-def match_divisions(article_text: str, threshold: float) -> tuple[list[str], dict, dict]:
-    normalized_text = normalize_for_match(article_text)
-    best_scores = {}
-    best_evidence = {}
-    for division in DIVISIONS:
-        canonical = DIVISION_CANONICAL.get(division, division)
-        variants = (division, *DIVISION_MATCH_ALIASES.get(division, ()))
-        for variant in variants:
-            score, matched_text = best_phrase_match(variant, normalized_text)
-            if score > best_scores.get(canonical, 0.0):
-                best_scores[canonical] = score
-                best_evidence[canonical] = {"matched_text": matched_text, "variant": variant}
-    matched = sorted((name for name, score in best_scores.items() if score >= threshold), key=str.casefold)
-    return matched, best_scores, best_evidence
+def article_questions() -> tuple[dict, dict[str, str], dict[str, str]]:
+    """Build all judgments once; every article is then sent in one Jev request."""
+    questions = {}
+    division_ids, dlc_ids = {}, {}
+    aliases = division_aliases()
+    for index, division in enumerate(canonical_divisions()):
+        question_id = f"division_{index}"
+        names = [division, *aliases.get(division, ())]
+        name_text = "; also known as ".join(names)
+        questions[question_id] = Noul(
+            instructions=(f"Does this WARNO Steam article explicitly mention the formation "
+                          f"{name_text}? Count a mention in the title or article text, including "
+                          "a clear abbreviation or alternate spelling. A general reference to "
+                          "a country, unit type, or unrelated formation is not a mention."),
+        )
+        division_ids[question_id] = division
+    for index, dlc in enumerate(DLC_TAGS):
+        question_id = f"dlc_{index}"
+        questions[question_id] = Noul(
+            instructions=(f"Does this WARNO Steam article explicitly name or discuss the DLC "
+                          f"{dlc}? Mentioning a division that belongs to the DLC does not by itself "
+                          "count; that DLC tag is added separately from the division mapping."),
+        )
+        dlc_ids[question_id] = dlc
+    questions["article_type"] = Choice(
+        instructions="Which type best describes the main purpose of this WARNO Steam article?",
+        criteria={
+            "patchlog": "Reports released changes, fixes, balance changes, or patch notes.",
+            "roadmap": "Presents future plans, a schedule, or planned content/releases.",
+            "other_news": "Any other announcement, preview, event, or general news.",
+        },
+    )
+    return questions, division_ids, dlc_ids
 
 
-def match_dlc(article_text: str, threshold: float) -> tuple[list[str], dict, dict]:
-    normalized_text = normalize_for_match(article_text)
-    scores, evidence = {}, {}
-    for dlc in DLC_TAGS:
-        score, matched_text = best_phrase_match(dlc, normalized_text)
-        scores[dlc] = score
-        if score:
-            evidence[dlc] = {"matched_text": matched_text, "variant": dlc}
-    return sorted((name for name, score in scores.items() if score >= threshold), key=str.casefold), scores, evidence
-
-
-def classify_article_type(title: str, body: str) -> str:
-    text = f"{title} {body}".casefold()
-    if re.search(r"\b(roadmap|development plans?|planned releases?)\b", text):
-        return "roadmap"
-    if re.search(r"\b(patch notes?|hotfix|patchlog|bug fixes|balance changes?)\b", text):
-        return "patchlog"
-    return "other news"
-
-
-def tag_with_fuzzy(items: list[dict], threshold: float) -> list[dict]:
+def tag_with_jev(items: list[dict], client: TypeSafeClient, threshold: float) -> list[dict]:
+    questions, division_ids, dlc_ids = article_questions()
+    canonical_dlc_map = {
+        DIVISION_CANONICAL.get(name, name): dlc for name, dlc in DIVISION_DLC.items()
+    }
     tagged = []
     for item in items:
         title = item.get("title", "")
         contents = item.get("contents", "")
         body = plain_text(contents)
-        text = f"{title} {body}"
-        divisions, division_scores, division_evidence = match_divisions(text, threshold)
-        dlcs, dlc_scores, dlc_evidence = match_dlc(text, threshold)
+        response = client.system_one(state={"title": title, "article_text": body}, questions=questions)
+        division_scores = {division_ids[key]: response.nouls[key].noul for key in division_ids}
+        dlc_scores = {dlc_ids[key]: response.nouls[key].noul for key in dlc_ids}
+        divisions = sorted((name for name, score in division_scores.items() if score >= threshold), key=str.casefold)
+        explicit_dlcs = sorted((name for name, score in dlc_scores.items() if score >= threshold), key=str.casefold)
+        dlcs = sorted(set(explicit_dlcs) | {canonical_dlc_map[name] for name in divisions if name in canonical_dlc_map},
+                      key=str.casefold)
+        division_evidence = {name: {"source": "jev", "yes_probability": score}
+                             for name, score in division_scores.items() if score >= threshold}
+        dlc_evidence = {name: {"source": "jev" if name in explicit_dlcs else "division_mapping",
+                               "yes_probability": dlc_scores.get(name)} for name in dlcs}
         for division in divisions:
             print(
                 f"TAG {publication_date(item.get('date', 0))} | {title} | {division} | "
-                f"similarity={division_scores[division]:.1f} | "
-                f"match={division_evidence[division]['matched_text']}",
+                f"yes_probability={division_scores[division]:.4f}",
                 file=sys.stderr,
             )
         for dlc in dlcs:
             print(
                 f"TAG {publication_date(item.get('date', 0))} | {title} | {dlc} | "
-                f"similarity={dlc_scores[dlc]:.1f} | match={dlc_evidence[dlc]['matched_text']}",
+                f"yes_probability={dlc_scores.get(dlc, 0.0):.4f}"
+                + (" (inherited from division)" if dlc not in explicit_dlcs else ""),
                 file=sys.stderr,
             )
-        dlcs = sorted(set(dlcs) | {DIVISION_DLC[name] for name in divisions if name in DIVISION_DLC},
-                      key=str.casefold)
-        post_type = classify_article_type(title, body)
+        type_answer = response.choices["article_type"]
+        post_type = "other news" if type_answer.choice == "other_news" else type_answer.choice
+        print(
+            f"TAG {publication_date(item.get('date', 0))} | {title} | {post_type} | "
+            f"probability={type_answer.probabilities[type_answer.choice]:.4f}",
+            file=sys.stderr,
+        )
         tagged.append({
             "gid": item.get("gid", ""), "title": title,
             "url": item.get("url", STEAM_HUB),
             "date": publication_date(item.get("date", 0)),
             "type": post_type, "divisions": divisions, "dlc": dlcs,
             "tags": sorted({post_type, *divisions, *dlcs}, key=str.casefold),
-            "tag_scores": {"divisions": division_scores, "dlc": dlc_scores},
+            "tag_scores": {"divisions": division_scores, "dlc": dlc_scores,
+                           "article_type": type_answer.probabilities},
             "tag_evidence": {"divisions": division_evidence, "dlc": dlc_evidence},
             "author": item.get("author", ""), "contents": contents,
         })
@@ -531,18 +532,22 @@ def render(posts: list[dict]) -> str:
 
 
 def main() -> int:
+    load_dotenv(Path(__file__).with_name(".env"), override=False)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path, default=Path("docs"))
     parser.add_argument("--count", type=int, default=100, help="posts requested per API page (1-100)")
     parser.add_argument("--test-mode", action="store_true",
-                        help="re-match the cached Capital Defence article and write test index/JSON")
-    parser.add_argument("--fuzzy-threshold", type=float, default=FUZZY_THRESHOLD,
-                        help="minimum RapidFuzz similarity from 0 to 100 (default: 88)")
+                        help="tag the cached Capital Defence article and write test index/JSON")
+    parser.add_argument("--tag-threshold", type=float, default=TAG_THRESHOLD,
+                        help="minimum Jev yes probability for a division or DLC tag (default: 0.7)")
     args = parser.parse_args()
     if not 1 <= args.count <= 100:
         parser.error("--count must be between 1 and 100")
-    if not 0.0 <= args.fuzzy_threshold <= 100.0:
-        parser.error("--fuzzy-threshold must be between 0 and 100")
+    if not 0.0 <= args.tag_threshold <= 1.0:
+        parser.error("--tag-threshold must be between 0 and 1")
+    if not os.environ.get("TYPESAFE_API_KEY"):
+        print("TYPESAFE_API_KEY is missing. Add it to the project .env file or your environment.", file=sys.stderr)
+        return 1
     if args.test_mode:
         archive_path = args.output_dir / "articles.json"
         try:
@@ -563,9 +568,10 @@ def main() -> int:
             print(f"Steam news fetch failed: {error}", file=sys.stderr)
             return 1
     try:
-        posts = tag_with_fuzzy(items, args.fuzzy_threshold)
-    except ImportError:
-        print("RapidFuzz is not installed. Install it with: uv pip install -r requirements.txt", file=sys.stderr)
+        with TypeSafeClient(model="jev-latest") as client:
+            posts = tag_with_jev(items, client, args.tag_threshold)
+    except Exception as error:
+        print(f"Jev tagging failed: {error}", file=sys.stderr)
         return 1
     args.output_dir.mkdir(parents=True, exist_ok=True)
     index_name = "index-test.html" if args.test_mode else "index.html"
