@@ -5,3 +5,5 @@ site/articles.json
 .env
 .env.*
 !.env.example
+docs/articles-test.json
+docs/index-test.html
