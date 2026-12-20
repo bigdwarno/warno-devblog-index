@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Fetch WARNO Steam news and create a searchable, tag-filterable HTML index.
 
-Run: python3 warno_devblogs.py [--output-dir site] [--count 100]
-Requires only the Python standard library.
+Run: python3 warno_devblogs.py [--output-dir docs] [--count 100]
+Requires RapidFuzz (install with `uv pip install -r requirements.txt`).
 """
 from __future__ import annotations
 
@@ -19,10 +19,13 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
+from rapidfuzz import fuzz
 
 APP_ID = 1611600
 API_URL = "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/"
 STEAM_HUB = f"https://store.steampowered.com/news/app/{APP_ID}"
+TEST_ARTICLE_TITLE = "Nemesis #4: Capital Defence in Action"
+FUZZY_THRESHOLD = 88.0
 # Canonical division tags, transcribed from the WARYES divisions catalog.
 # This is deliberately data, not a broad regex, so tags remain stable across runs.
 DIVISIONS = [
@@ -61,6 +64,73 @@ DIVISIONS = [
     "DIVISION MECANIZADA GUZMAN EL BUENO N. 2", "M.T.T.", "26TH INFANTRY DIVISION",
 ]
 
+# Country membership for each canonical division tag. Multinational formations
+# appear in every applicable country's list. “West Germany” and “East Germany”
+# distinguish the two German states represented in WARNO.
+DIVISIONS_BY_COUNTRY = {
+    "United States": [
+        "1ST CAVALRY DIVISION", "2ND MARINE DIVISION", "3RD ARMORED DIVISION",
+        "4TH MARINE DIVISION",
+        "6TH INFANTRY DIVISION (LIGHT)", "7TH INFANTRY DIVISION (LIGHT)",
+        "8TH INFANTRY DIVISION (MECH.)", "9TH INFANTRY DIVISION (MOT.)",
+        "11TH ARM. CAVALRY REGT.", "11TH ARM. CAVALRY REGIMENT",
+        "24TH INFANTRY DIVISION (MECH.)", "35TH INFANTRY DIVISION (MECH.)",
+        "82ND AIRBORNE DIVISION", "101ST AIRBORNE DIVISION",
+        "BERLIN COMMAND", "MNAD",
+    ],
+    "Canada": ["1 CANADIAN DIVISION", "MNAD"],
+    "United Kingdom": [
+        "1ST ARMOURED DIVISION", "2ND INFANTRY DIVISION", "4TH ARMOURED DIVISION",
+        "BERLIN COMMAND", "HOME DEFENCE REGION LONDON", "MNAD",
+    ],
+    "France": [
+        "4E DIVISION BLINDEE", "5E DIVISION BLINDEE", "6E DIVISION LEGERE BLINDEE",
+        "11E DIVISION PARACHUTISTE", "152E DIVISION D'INFANTERIE",
+        "16E DIVISION MECANISEE", "ZONE DE DEFENSE - PARIS",
+    ],
+    "West Germany": [
+        "1. LUFTLANDE-DIVISION", "1ST PANZERGRENADIERDIVISION",
+        "1ST PANZERGRENADIER DIVISION", "2ND PANZERGRENADIER DIVISION",
+        "20. MOT.-SCHUTZEN-DIVISION", "9TH PANZER DIVISION",
+        "TERRITORIALKOMMANDO SUD", "VERFUGUNGSTRUPPENKOMMANDO 42",
+    ],
+    "East Germany": [
+        "5TH PANZER DIVISION", "6TH GUARDS MOTOR RIFLE BRIGADE", "7TH PANZER DIVISION",
+        "K.D.A. BEZIRK ERFURT", "BERLINER GRUPPIERUNG", "RUGENER GRUPPIERUNG",
+        "4TH MOTORIZED RIFLE DIVISION",
+    ],
+    "Belgium": ["16DE PANTSERDIVISIE", "DIVMOB", "DIVISION MOBILISATION", "MNAD"],
+    "Netherlands": ["4E DIVISIE", "CLKA", "MNAD"],
+    "Spain": ["DIVISION ACORZANDA BRUNETE", "DIVISION MECANIZADA GUZMAN EL BUENO N. 2"],
+    "Denmark": ["JYSKE DIVISION"],
+    "Czechoslovakia": [
+        "19TH MOTOSTRELECKA DIVIZE", "2ND MOTOSTRELECKA DIVIZE",
+        "303. TANKOVA DIVIZE", "303RD TANKOVA DIVIZE", "1ST TANKOVA DIVIZE",
+    ],
+    "Poland": [
+        "4 DYWIZJA ZMECHANIZOWANA", "20 WARSZAWSKA DYWIZJA PANCERNA",
+        "KORPUS DESANTOWY",
+    ],
+    "Soviet Union": [
+        "1-YA GV. MOTOSTRELK. DIV.", "1-YA GV. TANK. DIV.",
+        "1-YA GVARDEYSKAYA PROLETARSKAYA MOTOSTRELKOVAYA DIVIZIYA",
+        "2-YA GV. MOTOSTRELK. DIV.", "2-YA TAMANSKAYA GV. MOTOSTRELK. DIV.",
+        "25-YA TANK. DIV.", "25TH TANK DIVISION", "27-YA GV. MOTOSTRELK. DIV.",
+        "27TH GUARDS MOTOR RIFLE DIVISION", "35TH GUARDS AIR ASSAULT BRIGADE",
+        "39-YA GV. MOTOSTRELK. DIV.", "39TH GUARDS MOTOR RIFLE DIVISION",
+        "56TH GUARDS AIR ASSAULT BRIGADE", "71-YA ZAP. TANK. DIV.",
+        "76TH GUARDS AIRBORNE DIVISION", "79TH GUARDS TANK DIVISION",
+        "119-Y OTD. TANK. POLK", "119TH INDEPENDENT TANK REGIMENT",
+        "157TH MOTOR RIFLE DIVISION", "DON-100", "20TH TANK DIVISION",
+    ],
+    "Cuba": ["M.T.T.", "26TH INFANTRY DIVISION"],
+}
+
+_grouped_divisions = {name for names in DIVISIONS_BY_COUNTRY.values() for name in names}
+_ungrouped_divisions = set(DIVISIONS) - _grouped_divisions
+if _ungrouped_divisions:
+    raise ValueError(f"Divisions missing country assignments: {sorted(_ungrouped_divisions)}")
+
 # Steam's complete DLC product names as of the source-page review.
 DLC_TAGS = [
     "Tropic Storm", "Nemesis #9 - Havana Sunrise", "LANDJUT", "Expansion Pass",
@@ -95,52 +165,6 @@ DIVISION_DLC = {
     "2ND INFANTRY DIVISION": "NORTHAG",
     "4TH ARMOURED DIVISION": "NORTHAG",
 }
-
-DIVISION_ALIASES = {
-    "8TH INFANTRY DIVISION": "8TH INFANTRY DIVISION (MECH.)",
-    "8TH INFANTRY DIVISION MECHANIZED": "8TH INFANTRY DIVISION (MECH.)",
-    "8TH INFANTRY DIVISION MECH": "8TH INFANTRY DIVISION (MECH.)",
-    "11TH ARMORED CAVALRY REGIMENT": "11TH ARM. CAVALRY REGT.",
-    "11TH ARMORED CAVALRY": "11TH ARM. CAVALRY REGT.",
-    "71 YA ZAPASNOY TANKOVAYA DIVIZIYA": "71-YA ZAP. TANK. DIV.",
-    "71 YA ZAPAS TANKOVAYA DIVIZIYA": "71-YA ZAP. TANK. DIV.",
-    "2 YA TAMANSKAYA GVARDEYSKAYA MOTOSTRELKOVAYA DIVIZIYA": "2-YA TAMANSKAYA GV. MOTOSTRELK. DIV.",
-    "1 YA GVARDEYSKAYA PROLETARSKAYA MOTOSTRELKOVAYA DIVIZIYA": "1-YA GVARDEYSKAYA PROLETARSKAYA MOTOSTRELKOVAYA DIVIZIYA",
-    "DIVISION MECANIZADA GUZMAN EL BUENO NUMERO 2": "DIVISION MECANIZADA GUZMAN EL BUENO N. 2",
-    "2 MOTOSTRELECKA DIVIZE": "2ND MOTOSTRELECKA DIVIZE",
-}
-
-
-def normalize(value: str) -> str:
-    value = unicodedata.normalize("NFKD", value.upper().replace("’", "'"))
-    value = "".join(char for char in value if not unicodedata.combining(char))
-    value = re.sub(r"[^A-Z0-9]+", " ", value)
-    value = re.sub(r"\b(\d+)(ST|ND|RD|TH)\b", r"\1\2", value)
-    return re.sub(r"\s+", " ", value).strip()
-
-
-def find_divisions(article_text: str) -> list[str]:
-    """Find lexical candidates cheaply; Laya verifies whether each candidate applies."""
-    text = normalize(article_text)
-    article_words = set(text.split())
-    generic = {"DIVISION", "BRIGADE", "REGIMENT", "BATTALION", "GROUP", "CORPS", "THE", "OF"}
-    found = set()
-    for canonical in DIVISIONS:
-        aliases = {normalize(canonical)}
-        for alias, replacement in DIVISION_ALIASES.items():
-            if replacement == canonical:
-                aliases.add(normalize(alias))
-        for alias in aliases:
-            if re.search(r"(?<!\w)" + re.escape(alias) + r"(?!\w)", text):
-                found.add(canonical)
-                break
-            anchors = set(alias.split()) - generic
-            shared = anchors & article_words
-            if len(anchors) >= 2 and len(shared) >= 2 and len(shared) / len(anchors) >= 0.5:
-                found.add(canonical)
-                break
-    return sorted(found)
-
 
 def plain_text(markup: str) -> str:
     text = html.unescape(re.sub(r"<[^>]*>", " ", markup))
@@ -301,113 +325,133 @@ def publication_date(value) -> str:
     return dt.date.fromisoformat(str(value)[:10]).isoformat()
 
 
-def classify(item: dict) -> dict:
-    title = item.get("title", "")
-    contents = item.get("contents", "")
-    if re.search(r"\b(patch|hotfix|update|changelog|balance|bug fixes)\b", title, re.I):
-        post_type = "patchlog"
-    elif re.search(r"\b(roadmap|development plan|what's next|coming next)\b", title, re.I):
-        post_type = "roadmap"
-    else:
-        post_type = "other news"
+DIVISION_MATCH_ALIASES = {
+    "2-YA TAMANSKAYA GV. MOTOSTRELK. DIV.": (
+        "2-ya Tamanskaya Gvardeyskaya Motostrelkovaya Diviziya",
+        "2nd Guards Tamanskaya Motor Rifle Division",
+    ),
+    "1-YA GV. MOTOSTRELK. DIV.": (
+        "1-ya Gvardeyskaya Motostrelkovaya Diviziya",
+    ),
+    "1-YA GV. TANK. DIV.": ("1-ya Gvardeyskaya Tankovaya Diviziya",),
+    "2-YA GV. MOTOSTRELK. DIV.": ("2-ya Gvardeyskaya Motostrelkovaya Diviziya",),
+}
 
-    text = plain_text(contents)
-    divisions = find_divisions(title + " " + text)
-    dlcs = {DIVISION_DLC[name] for name in divisions if name in DIVISION_DLC}
-    searchable = normalize(title + " " + text)
+DIVISION_CANONICAL = {
+    "11TH ARM. CAVALRY REGT.": "11TH ARM. CAVALRY REGIMENT",
+    "1ST PANZERGRENADIERDIVISION": "1ST PANZERGRENADIER DIVISION",
+    "25-YA TANK. DIV.": "25TH TANK DIVISION",
+    "303. TANKOVA DIVIZE": "303RD TANKOVA DIVIZE",
+    "1-YA GVARDEYSKAYA PROLETARSKAYA MOTOSTRELKOVAYA DIVIZIYA": "1-YA GV. MOTOSTRELK. DIV.",
+    "2-YA GV. MOTOSTRELK. DIV.": "2-YA TAMANSKAYA GV. MOTOSTRELK. DIV.",
+}
+
+
+def normalize_for_match(value: str) -> str:
+    value = unicodedata.normalize("NFKD", value.casefold())
+    value = "".join(char for char in value if not unicodedata.combining(char))
+    value = re.sub(r"[^a-z0-9]+", " ", value)
+    return re.sub(r"\s+", " ", value).strip()
+
+
+def best_phrase_match(phrase: str, article_text: str) -> tuple[float, str]:
+    """Return the best exact/fuzzy token-window match for a tag phrase."""
+    target = normalize_for_match(phrase)
+    if not target:
+        return 0.0, ""
+    padded_text = f" {article_text} "
+    if f" {target} " in padded_text:
+        return 100.0, phrase
+    target_words = target.split()
+    # Short acronyms and generic names must match exactly to avoid accidental tags.
+    if len(target) < 9 or len(target_words) < 2:
+        return 0.0, ""
+    words = article_text.split()
+    best_score, best_text = 0.0, ""
+    for width in range(max(1, len(target_words) - 2), len(target_words) + 3):
+        for start in range(max(0, len(words) - width + 1)):
+            candidate = " ".join(words[start:start + width])
+            score = fuzz.ratio(target, candidate)
+            if score > best_score:
+                best_score, best_text = score, candidate
+    return best_score, best_text
+
+
+def match_divisions(article_text: str, threshold: float) -> tuple[list[str], dict, dict]:
+    normalized_text = normalize_for_match(article_text)
+    best_scores = {}
+    best_evidence = {}
+    for division in DIVISIONS:
+        canonical = DIVISION_CANONICAL.get(division, division)
+        variants = (division, *DIVISION_MATCH_ALIASES.get(division, ()))
+        for variant in variants:
+            score, matched_text = best_phrase_match(variant, normalized_text)
+            if score > best_scores.get(canonical, 0.0):
+                best_scores[canonical] = score
+                best_evidence[canonical] = {"matched_text": matched_text, "variant": variant}
+    matched = sorted((name for name, score in best_scores.items() if score >= threshold), key=str.casefold)
+    return matched, best_scores, best_evidence
+
+
+def match_dlc(article_text: str, threshold: float) -> tuple[list[str], dict, dict]:
+    normalized_text = normalize_for_match(article_text)
+    scores, evidence = {}, {}
     for dlc in DLC_TAGS:
-        # Match the distinctive product name even when an article omits the "WARNO" prefix.
-        if normalize(dlc) in searchable:
-            dlcs.add(dlc)
-
-    date = publication_date(item.get("date", 0))
-    return {
-        "gid": item.get("gid", ""),
-        "title": title,
-        "url": item.get("url", STEAM_HUB),
-        "date": date,
-        "type": post_type,
-        "divisions": divisions,
-        "dlc": sorted(dlcs, key=str.casefold),
-        "tags": sorted({post_type, *divisions, *dlcs}, key=str.casefold),
-        "author": item.get("author", ""),
-        "contents": contents,
-    }
+        score, matched_text = best_phrase_match(dlc, normalized_text)
+        scores[dlc] = score
+        if score:
+            evidence[dlc] = {"matched_text": matched_text, "variant": dlc}
+    return sorted((name for name, score in scores.items() if score >= threshold), key=str.casefold), scores, evidence
 
 
-def classify_with_laya(item: dict, agent, threshold: float) -> dict:
-    """Use Laya to make typed yes/no decisions for the fixed tag vocabulary."""
-    title = item.get("title", "")
-    contents = item.get("contents", "")
-    article = plain_text(contents)
-    state = {"title": title, "article": article}
-    searchable = normalize(title + " " + article)
-    division_candidates = find_divisions(title + " " + article)
-    direct_dlc_candidates = {name for name in DLC_TAGS if normalize(name) in searchable}
-    questions = {
-        "article_type": {
-            "type": "choice",
-            "instructions": "Which category best describes the main purpose of this WARNO Steam article?",
-            "criteria": {
-                "patchlog": "Patch notes, hotfix, balance changes, bug fixes, or a game update.",
-                "roadmap": "A roadmap or explicit plan/timeline for future development or releases.",
-                "other news": "Any other announcement, preview, feature, event, or general news.",
-            },
-        }
-    }
-    division_questions = {}
-    dlc_questions = {}
-    for i, name in enumerate(division_candidates):
-        key = f"division_{i}"
-        division_questions[key] = name
-        questions[key] = {
-            "type": "noul",
-            "instructions": (
-                f"Does this article explicitly mention or substantially discuss the WARNO division "
-                f"{name!r}? Count clear spelling, abbreviation, or translated-name variants. "
-                "Ignore generic references to similar formations."
-            ),
-        }
-    for i, name in enumerate(sorted(direct_dlc_candidates, key=str.casefold)):
-        key = f"dlc_{i}"
-        dlc_questions[key] = name
-        questions[key] = {
-            "type": "noul",
-            "instructions": (
-                f"Is this article specifically about or announcing WARNO DLC {name!r}? "
-                "A passing mention is not enough."
-            ),
-        }
-
-    prediction = agent.predict(state, questions)
-    answers = prediction["answers"]
-    post_type = answers["article_type"]["choice"]
-    division_scores = {
-        name: float(answers[key]["noul"])
-        for key, name in division_questions.items()
-    }
-    dlc_scores = {
-        name: float(answers[key]["noul"])
-        for key, name in dlc_questions.items()
-    }
-    divisions = sorted(name for name, score in division_scores.items() if score >= threshold)
-    dlcs = {name for name, score in dlc_scores.items() if score >= threshold}
-    # A mapped division always carries its owning DLC tag, even if the article
-    # discusses the division without naming the DLC product.
-    dlcs.update(DIVISION_DLC[name] for name in divisions if name in DIVISION_DLC)
-    return {
-        "gid": item.get("gid", ""), "title": title,
-        "url": item.get("url", STEAM_HUB),
-        "date": publication_date(item.get("date", 0)),
-        "type": post_type, "divisions": divisions,
-        "dlc": sorted(dlcs, key=str.casefold),
-        "tags": sorted({post_type, *divisions, *dlcs}, key=str.casefold),
-        "tag_scores": {"divisions": division_scores, "dlc": dlc_scores},
-        "author": item.get("author", ""), "contents": contents,
-    }
+def classify_article_type(title: str, body: str) -> str:
+    text = f"{title} {body}".casefold()
+    if re.search(r"\b(roadmap|development plans?|planned releases?)\b", text):
+        return "roadmap"
+    if re.search(r"\b(patch notes?|hotfix|patchlog|bug fixes|balance changes?)\b", text):
+        return "patchlog"
+    return "other news"
 
 
-def fetch_all(page_size: int, agent=None, threshold: float = 0.65) -> list[dict]:
+def tag_with_fuzzy(items: list[dict], threshold: float) -> list[dict]:
+    tagged = []
+    for item in items:
+        title = item.get("title", "")
+        contents = item.get("contents", "")
+        body = plain_text(contents)
+        text = f"{title} {body}"
+        divisions, division_scores, division_evidence = match_divisions(text, threshold)
+        dlcs, dlc_scores, dlc_evidence = match_dlc(text, threshold)
+        for division in divisions:
+            print(
+                f"TAG {publication_date(item.get('date', 0))} | {title} | {division} | "
+                f"similarity={division_scores[division]:.1f} | "
+                f"match={division_evidence[division]['matched_text']}",
+                file=sys.stderr,
+            )
+        for dlc in dlcs:
+            print(
+                f"TAG {publication_date(item.get('date', 0))} | {title} | {dlc} | "
+                f"similarity={dlc_scores[dlc]:.1f} | match={dlc_evidence[dlc]['matched_text']}",
+                file=sys.stderr,
+            )
+        dlcs = sorted(set(dlcs) | {DIVISION_DLC[name] for name in divisions if name in DIVISION_DLC},
+                      key=str.casefold)
+        post_type = classify_article_type(title, body)
+        tagged.append({
+            "gid": item.get("gid", ""), "title": title,
+            "url": item.get("url", STEAM_HUB),
+            "date": publication_date(item.get("date", 0)),
+            "type": post_type, "divisions": divisions, "dlc": dlcs,
+            "tags": sorted({post_type, *divisions, *dlcs}, key=str.casefold),
+            "tag_scores": {"divisions": division_scores, "dlc": dlc_scores},
+            "tag_evidence": {"divisions": division_evidence, "dlc": dlc_evidence},
+            "author": item.get("author", ""), "contents": contents,
+        })
+    return sorted(tagged, key=lambda post: (post["date"], post["title"]), reverse=True)
+
+
+def fetch_all(page_size: int) -> list[dict]:
     posts, seen, enddate = [], set(), None
     while True:
         params = {"appid": APP_ID, "count": page_size, "maxlength": 0}
@@ -422,7 +466,7 @@ def fetch_all(page_size: int, agent=None, threshold: float = 0.65) -> list[dict]
         for post in fresh:
             seen.add(post.get("gid"))
             if is_warno_announcement(post):
-                posts.append(classify_with_laya(post, agent, threshold) if agent else classify(post))
+                posts.append(post)
         if len(batch) < page_size:
             break
         oldest = min(int(post.get("date", 0)) for post in batch)
@@ -430,7 +474,7 @@ def fetch_all(page_size: int, agent=None, threshold: float = 0.65) -> list[dict]
             break
         enddate = oldest
         time.sleep(0.15)
-    return sorted(posts, key=lambda post: (post["date"], post["title"]), reverse=True)
+    return sorted(posts, key=lambda post: (int(post.get("date", 0)), post.get("title", "")), reverse=True)
 
 
 PAGE = """<!doctype html><html lang="en"><meta charset="utf-8">
@@ -490,35 +534,47 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path, default=Path("docs"))
     parser.add_argument("--count", type=int, default=100, help="posts requested per API page (1-100)")
-    parser.add_argument("--tagger", choices=("laya", "heuristic"), default="laya",
-                        help="tag articles with local Laya decisions (default) or the heuristic fallback")
-    parser.add_argument("--tag-threshold", type=float, default=0.65,
-                        help="minimum Laya yes-probability for a tag (default: 0.65)")
+    parser.add_argument("--test-mode", action="store_true",
+                        help="re-match the cached Capital Defence article and write test index/JSON")
+    parser.add_argument("--fuzzy-threshold", type=float, default=FUZZY_THRESHOLD,
+                        help="minimum RapidFuzz similarity from 0 to 100 (default: 88)")
     args = parser.parse_args()
     if not 1 <= args.count <= 100:
         parser.error("--count must be between 1 and 100")
-    if not 0.0 <= args.tag_threshold <= 1.0:
-        parser.error("--tag-threshold must be between 0 and 1")
-    agent = None
-    if args.tagger == "laya":
+    if not 0.0 <= args.fuzzy_threshold <= 100.0:
+        parser.error("--fuzzy-threshold must be between 0 and 100")
+    if args.test_mode:
+        archive_path = args.output_dir / "articles.json"
         try:
-            import laya
-        except ImportError:
-            print("Laya is not installed. See README.md for the uv setup commands.", file=sys.stderr)
+            archive = json.loads(archive_path.read_text(encoding="utf-8"))
+            items = [
+                article for article in archive["articles"]
+                if article.get("title", "").casefold() == TEST_ARTICLE_TITLE.casefold()
+            ][:1]
+            if not items:
+                raise ValueError(f"article {TEST_ARTICLE_TITLE!r} was not found")
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            print(f"Cannot build test index from {archive_path}: {error}", file=sys.stderr)
             return 1
-        print("Loading Laya model (first run downloads model weights)...", file=sys.stderr)
-        agent = laya.Agent()
+    else:
+        try:
+            items = fetch_all(args.count)
+        except (HTTPError, URLError, TimeoutError, ValueError) as error:
+            print(f"Steam news fetch failed: {error}", file=sys.stderr)
+            return 1
     try:
-        posts = fetch_all(args.count, agent, args.tag_threshold)
-    except (HTTPError, URLError, TimeoutError, ValueError) as error:
-        print(f"Steam news fetch failed: {error}", file=sys.stderr)
+        posts = tag_with_fuzzy(items, args.fuzzy_threshold)
+    except ImportError:
+        print("RapidFuzz is not installed. Install it with: uv pip install -r requirements.txt", file=sys.stderr)
         return 1
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    (args.output_dir / "index.html").write_text(render(posts), encoding="utf-8")
+    index_name = "index-test.html" if args.test_mode else "index.html"
+    articles_name = "articles-test.json" if args.test_mode else "articles.json"
+    (args.output_dir / index_name).write_text(render(posts), encoding="utf-8")
     data = {"appid": APP_ID, "source": STEAM_HUB,
             "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(), "articles": posts}
-    (args.output_dir / "articles.json").write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"Wrote {len(posts)} articles to {args.output_dir}/index.html and articles.json")
+    (args.output_dir / articles_name).write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"Wrote {len(posts)} articles to {args.output_dir}/{index_name} and {articles_name}")
     return 0
 
 
