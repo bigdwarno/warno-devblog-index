@@ -34,7 +34,8 @@ CACHE_PATH = Path(__file__).with_name(".cache") / "jev-responses.json"
 # Canonical division tags, transcribed from the WARYES divisions catalog.
 # This is deliberately data, not a broad regex, so tags remain stable across runs.
 DIVISIONS = [
-    "1 CANADIAN DIVISION", "1. LUFTLANDE-DIVISION", "1ST ARMOURED DIVISION",
+    "1 CANADIAN DIVISION", "1. LUFTLANDE-DIVISION", "AUSTRIAN 1. PANZERGRENADIERDIVISION",
+    "1ST ARMOURED DIVISION",
     "1ST CAVALRY DIVISION", "2ND INFANTRY DIVISION", "2ND MARINE DIVISION",
     "2ND PANZERGRENADIER DIVISION", "3RD ARMORED DIVISION", "4E DIVISIE",
     "4E DIVISION BLINDEE", "4TH ARMOURED DIVISION", "4TH MARINE DIVISION",
@@ -125,16 +126,12 @@ DIVISIONS_BY_COUNTRY = {
         "39-YA GV. MOTOSTRELK. DIV.", "39TH GUARDS MOTOR RIFLE DIVISION",
         "56TH GUARDS AIR ASSAULT BRIGADE", "71-YA ZAP. TANK. DIV.",
         "76TH GUARDS AIRBORNE DIVISION", "79TH GUARDS TANK DIVISION",
-        "119-Y OTD. TANK. POLK", "119TH INDEPENDENT TANK REGIMENT",
+        "119TH INDEPENDENT TANK REGIMENT",
         "157TH MOTOR RIFLE DIVISION", "DON-100", "20TH TANK DIVISION",
     ],
     "Cuba": ["M.T.T.", "26TH INFANTRY DIVISION"],
+    "Austria": ["AUSTRIAN 1. PANZERGRENADIERDIVISION"],
 }
-
-_grouped_divisions = {name for names in DIVISIONS_BY_COUNTRY.values() for name in names}
-_ungrouped_divisions = set(DIVISIONS) - _grouped_divisions
-if _ungrouped_divisions:
-    raise ValueError(f"Divisions missing country assignments: {sorted(_ungrouped_divisions)}")
 
 # Steam's complete DLC product names as of the source-page review.
 DLC_TAGS = [
@@ -331,6 +328,10 @@ def publication_date(value) -> str:
 
 
 DIVISION_MATCH_ALIASES = {
+    "AUSTRIAN 1. PANZERGRENADIERDIVISION": (
+        "Austrian 1. Panzergrenadierdivision",
+        "1. Panzergrenadierdivision",
+    ),
     "2-YA TAMANSKAYA GV. MOTOSTRELK. DIV.": (
         "2-ya Tamanskaya Gvardeyskaya Motostrelkovaya Diviziya",
         "2nd Guards Tamanskaya Motor Rifle Division",
@@ -344,12 +345,23 @@ DIVISION_MATCH_ALIASES = {
 
 DIVISION_CANONICAL = {
     "11TH ARM. CAVALRY REGT.": "11TH ARM. CAVALRY REGIMENT",
+    "119-Y OTD. TANK. POLK": "119TH INDEPENDENT TANK REGIMENT",
     "1ST PANZERGRENADIERDIVISION": "1ST PANZERGRENADIER DIVISION",
     "25-YA TANK. DIV.": "25TH TANK DIVISION",
     "303. TANKOVA DIVIZE": "303RD TANKOVA DIVIZE",
     "1-YA GVARDEYSKAYA PROLETARSKAYA MOTOSTRELKOVAYA DIVIZIYA": "1-YA GV. MOTOSTRELK. DIV.",
     "2-YA GV. MOTOSTRELK. DIV.": "2-YA TAMANSKAYA GV. MOTOSTRELK. DIV.",
 }
+
+_grouped_divisions = {
+    DIVISION_CANONICAL.get(name, name)
+    for names in DIVISIONS_BY_COUNTRY.values()
+    for name in names
+}
+_canonical_division_names = {DIVISION_CANONICAL.get(name, name) for name in DIVISIONS}
+_ungrouped_divisions = _canonical_division_names - _grouped_divisions
+if _ungrouped_divisions:
+    raise ValueError(f"Divisions missing country assignments: {sorted(_ungrouped_divisions)}")
 
 
 def canonical_divisions() -> list[str]:
@@ -505,7 +517,7 @@ def tag_with_jev(items: list[dict], threshold: float, cache_path: Path = CACHE_P
                     file=sys.stderr,
                 )
             type_answer = answers["article_type"]
-            post_type = "other news" if type_answer["choice"] == "other_news" else type_answer["choice"]
+            post_type = "patchlog" if type_answer["choice"] == "patchlog" else "news"
             print(
                 f"TAG {publication_date(item.get('date', 0))} | {title} | {post_type} | "
                 f"probability={type_answer['probabilities'][type_answer['choice']]:.4f}",
@@ -558,35 +570,152 @@ PAGE = """<!doctype html><html lang="en"><meta charset="utf-8">
  :root{color-scheme:dark;--bg:#0a0d12;--panel:#0e1218;--panel-alt:#12161d;--border:rgba(255,255,255,.08);--border-strong:rgba(255,255,255,.16);--text:#e8e8e8;--soft:#c7c5c0;--muted:#a7a5a0;--accent:#c8941e;--accent-hi:#f0c45a}
 *{box-sizing:border-box}
 body{font:16px/1.5 system-ui,sans-serif;max-width:1100px;margin:2rem auto;padding:0 1rem;color:var(--text);background:radial-gradient(120% 80% at 50% 0%,rgba(40,52,66,.3),transparent 55%),var(--bg);min-height:100vh}
-h1{margin-bottom:.2rem;color:var(--accent-hi);letter-spacing:.025em}.muted{color:var(--muted)}.controls{display:flex;flex-wrap:wrap;gap:.7rem;margin:1.5rem 0}
-input,select{font:inherit;padding:.55rem .7rem;color:var(--text);background:var(--panel);border:1px solid var(--border-strong);border-radius:4px;accent-color:var(--accent)}
-input::placeholder{color:var(--muted)}input:focus,select:focus{outline:2px solid var(--accent);outline-offset:1px}
+h1{margin-bottom:.2rem;color:var(--accent-hi);letter-spacing:.025em}.muted{color:var(--muted)}.controls{display:grid;gap:.8rem;margin:1.5rem 0}
+.search-controls{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(9rem,.6fr);gap:.7rem;align-items:start}
+.tag-search-controls{width:min(100%,24rem)}
+.tag-controls{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:.7rem;align-items:start}
+.selected-tags-controls{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.8rem;align-items:center}
+input,select,button{font:inherit;padding:.55rem .7rem;color:var(--text);background:var(--panel);border:1px solid var(--border-strong);border-radius:4px;accent-color:var(--accent)}
+input::placeholder{color:var(--muted)}input:focus,select:focus,button:focus{outline:2px solid var(--accent);outline-offset:1px}button{cursor:pointer}button:hover{border-color:var(--accent);color:var(--accent-hi)}
+.search-controls>input,.search-controls>select,.tag-search-controls>input{width:100%;min-width:0}
+.tag-group{display:flex;min-width:0;flex-direction:column;gap:.25rem;color:var(--muted);font-size:.85rem}.tag-group select{width:100%;font-size:.9rem}
+.selected-tags{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem;color:var(--muted);min-height:2.4rem}
+.selected-tags strong{color:var(--soft);font-size:.9rem;margin-right:.2rem}
+.selected-tag{border:1px solid rgba(200,148,30,.3);border-radius:3px;background:rgba(200,148,30,.12);padding:.15rem .5rem;color:var(--soft);font-size:.85rem}
+.selected-tag>button{margin-left:.3rem;padding:0 .15rem;border:0;background:transparent;color:var(--accent-hi);font-size:1rem;line-height:1;vertical-align:baseline}
+.selected-tags-controls>button{white-space:nowrap}
 .card{background:var(--panel);border:1px solid var(--border);border-radius:4px;padding:1rem;margin:.75rem 0}.card:hover{border-color:rgba(200,148,30,.45)}.card h2{font-size:1.15rem;margin:0 0 .4rem}
 .card h2 a,.summary a{color:var(--accent-hi);text-decoration:none}.card h2 a:hover,.summary a:hover{text-decoration:underline}
 .tags{display:flex;flex-wrap:wrap;gap:.35rem;margin-top:.6rem}.tag{background:rgba(200,148,30,.12);border:1px solid rgba(200,148,30,.22);color:var(--soft);border-radius:3px;padding:.1rem .55rem;font-size:.85rem}
 .summary img,.summary video{max-width:100%;max-height:180px;height:auto;object-fit:contain;vertical-align:middle}.summary blockquote{margin:.5rem 0;padding-left:.8rem;border-left:3px solid rgba(200,148,30,.55)}
 .hidden{display:none}a{color:var(--accent-hi)}
+.notice{margin:0 0 .4rem;color:var(--muted);font-size:.75rem;letter-spacing:.08em;text-transform:uppercase}
+@media(max-width:800px){.tag-controls{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
+@media(max-width:540px){.search-controls,.tag-controls,.selected-tags-controls{grid-template-columns:minmax(0,1fr)}.selected-tags-controls>button{justify-self:start}}
 </style>
-<h1>WARNO Devblogs Index</h1><p class="muted">Generated __GENERATED__. Filter by title, division, article type, or DLC.</p>
-<div class="controls"><input id="q" type="search" placeholder="Search title and tags">
-<select id="type"><option value="">All types</option><option>patchlog</option><option>roadmap</option><option>other news</option></select>
-<input id="tagSearch" type="search" placeholder="Find a tag">
-<select id="tags" multiple size="8" aria-label="Select one or more tags">__TAGS__</select></div><p id="count"></p><main>__CARDS__</main>
+<h1>WARNO Devblogs Index</h1>
+<p class="notice">Unofficial fan-made project; not affiliated with Eugen Systems.</p>
+<p class="muted">Generated __GENERATED__. Filter by title, division, article type, or DLC.</p>
+<div class="controls">
+  <div class="search-controls">
+    <input id="q" type="search" placeholder="Search title and tags">
+    <select id="type">
+      <option value="">All types</option>
+      <option>patchlog</option>
+      <option>news</option>
+    </select>
+  </div>
+  <div class="tag-search-controls">
+    <input id="tagSearch" type="search" placeholder="Find a tag">
+  </div>
+  <div class="tag-controls">
+    <label class="tag-group" for="divisionTags">
+      Divisions
+      <select id="divisionTags" multiple size="8" aria-label="Select one or more division tags">
+__DIVISION_TAGS__
+      </select>
+    </label>
+    <label class="tag-group" for="otherTags">
+      Other tags
+      <select id="otherTags" multiple size="8" aria-label="Select one or more other tags">
+__DLC_TAGS__
+      </select>
+    </label>
+  </div>
+  <div class="selected-tags-controls">
+    <div id="selectedTags" class="selected-tags" aria-live="polite">
+      <strong>Selected tags:</strong><span id="selectedTagList">None</span>
+    </div>
+    <button id="clearTags" type="button">Clear all selected tags</button>
+  </div>
+</div>
+<p id="count"></p>
+<main>
+__CARDS__
+</main>
 <script>
-const q=document.getElementById('q'),type=document.getElementById('type'),tags=document.getElementById('tags'),tagSearch=document.getElementById('tagSearch'),cards=[...document.querySelectorAll('.card')];
-function filter(){let n=0;const selected=[...tags.selectedOptions].map(x=>x.value);for(const c of cards){const have=c.dataset.tags.split('|');
-const ok=(!q.value||c.dataset.search.includes(q.value.toLowerCase()))&&(!type.value||c.dataset.type===type.value)&&selected.every(tag=>have.includes(tag));
-c.classList.toggle('hidden',!ok);if(ok)n++}document.getElementById('count').textContent=n+' articles'}
-tagSearch.addEventListener('input',()=>{const s=tagSearch.value.toLowerCase();for(const o of tags.options)o.hidden=!o.text.toLowerCase().includes(s)});
-[q,type,tags].forEach(x=>x.addEventListener('input',filter));filter();
+const q = document.getElementById('q');
+const type = document.getElementById('type');
+const divisionTags = document.getElementById('divisionTags');
+const otherTags = document.getElementById('otherTags');
+const tagSearch = document.getElementById('tagSearch');
+const selectedTagList = document.getElementById('selectedTagList');
+const clearTags = document.getElementById('clearTags');
+const cards = [...document.querySelectorAll('.card')];
+const tagLists = [divisionTags, otherTags];
+
+function filter() {
+  let visibleCount = 0;
+  const selectedDivisions = [...divisionTags.selectedOptions].map(option => option.value);
+  const selectedOtherTags = [...otherTags.selectedOptions].map(option => option.value);
+  selectedTagList.replaceChildren();
+  const selectedTags = [...selectedDivisions, ...selectedOtherTags];
+  if (selectedTags.length) {
+    for (const tag of selectedTags) {
+      const chip = document.createElement('span');
+      chip.className = 'selected-tag';
+      const label = document.createElement('span');
+      label.textContent = tag;
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = '×';
+      remove.setAttribute('aria-label', 'Remove ' + tag);
+      remove.addEventListener('click', () => {
+        for (const list of tagLists) {
+          for (const option of list.options) {
+            if (option.value === tag) option.selected = false;
+          }
+        }
+        filter();
+      });
+      chip.append(label, remove);
+      selectedTagList.append(chip);
+    }
+  } else {
+    selectedTagList.textContent = 'None';
+  }
+  for (const card of cards) {
+    const articleDivisions = card.dataset.divisions ? card.dataset.divisions.split('|') : [];
+    const articleOtherTags = card.dataset.dlcs ? card.dataset.dlcs.split('|') : [];
+    const matches = (!q.value || card.dataset.search.includes(q.value.toLowerCase()))
+      && (!type.value || card.dataset.type === type.value)
+      && (!selectedDivisions.length || selectedDivisions.some(tag => articleDivisions.includes(tag)))
+      && (!selectedOtherTags.length || selectedOtherTags.some(tag => articleOtherTags.includes(tag)));
+    card.classList.toggle('hidden', !matches);
+    if (matches) visibleCount++;
+  }
+  document.getElementById('count').textContent = visibleCount + ' articles';
+}
+
+tagSearch.addEventListener('input', () => {
+  const search = tagSearch.value.toLowerCase();
+  for (const list of tagLists) {
+    for (const option of list.options) {
+      option.hidden = !option.text.toLowerCase().includes(search);
+    }
+  }
+});
+
+[q, type, ...tagLists].forEach(control => control.addEventListener('input', filter));
+clearTags.addEventListener('click', () => {
+  for (const list of tagLists) {
+    for (const option of list.options) option.selected = false;
+  }
+  filter();
+});
+filter();
 </script></html>"""
 
 
 def render(posts: list[dict]) -> str:
-    all_tags = sorted({tag for post in posts for tag in post["tags"]}, key=str.casefold)
+    division_tags = sorted({tag for post in posts for tag in post["divisions"]}, key=str.casefold)
+    dlc_tags = sorted({tag for post in posts for tag in post["dlc"]}, key=str.casefold)
 
     def options(values):
-        return "".join(f'<option value="{html.escape(v, quote=True)}">{html.escape(v)}</option>' for v in values)
+        return "\n".join(
+            f'        <option value="{html.escape(value, quote=True)}">{html.escape(value)}</option>'
+            for value in values
+        )
 
     cards = []
     for post in posts:
@@ -605,7 +734,10 @@ def render(posts: list[dict]) -> str:
         )
         cards.append(card)
     generated = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    return PAGE.replace("__GENERATED__", generated).replace("__TAGS__", options(all_tags)).replace("__CARDS__", "\n".join(cards))
+    return (PAGE.replace("__GENERATED__", generated)
+            .replace("__DIVISION_TAGS__", options(division_tags))
+            .replace("__DLC_TAGS__", options(dlc_tags))
+            .replace("__CARDS__", "\n".join(cards)))
 
 
 def main() -> int:

@@ -53,3 +53,7 @@ python warno_devblogs.py --test-mode
 ```
 
 The article title and text are sent to TypeSafe's Jev API for tagging.
+
+## License
+
+This project is distributed under the MIT License. See [LICENSE](LICENSE).
