@@ -555,13 +555,17 @@ PAGE = """<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>WARNO Devblogs Index</title>
 <style>
-body{font:16px/1.5 system-ui,sans-serif;max-width:1100px;margin:2rem auto;padding:0 1rem;color:#20242a}
-h1{margin-bottom:.2rem}.muted{color:#667085}.controls{display:flex;flex-wrap:wrap;gap:.7rem;margin:1.5rem 0}
-input,select{font:inherit;padding:.55rem;border:1px solid #aaa;border-radius:6px}
-.card{border:1px solid #ddd;border-radius:8px;padding:1rem;margin:.75rem 0}.card h2{font-size:1.15rem;margin:0 0 .4rem}
-.tags{display:flex;flex-wrap:wrap;gap:.35rem;margin-top:.6rem}.tag{background:#edf1f5;border-radius:99px;padding:.1rem .55rem;font-size:.85rem}
-.summary img,.summary video{max-width:100%;max-height:180px;height:auto;object-fit:contain;vertical-align:middle}.summary blockquote{margin:.5rem 0;padding-left:.8rem;border-left:3px solid #ccd2da}
-.hidden{display:none}a{color:#1454a0}
+ :root{color-scheme:dark;--bg:#0a0d12;--panel:#0e1218;--panel-alt:#12161d;--border:rgba(255,255,255,.08);--border-strong:rgba(255,255,255,.16);--text:#e8e8e8;--soft:#c7c5c0;--muted:#a7a5a0;--accent:#c8941e;--accent-hi:#f0c45a}
+*{box-sizing:border-box}
+body{font:16px/1.5 system-ui,sans-serif;max-width:1100px;margin:2rem auto;padding:0 1rem;color:var(--text);background:radial-gradient(120% 80% at 50% 0%,rgba(40,52,66,.3),transparent 55%),var(--bg);min-height:100vh}
+h1{margin-bottom:.2rem;color:var(--accent-hi);letter-spacing:.025em}.muted{color:var(--muted)}.controls{display:flex;flex-wrap:wrap;gap:.7rem;margin:1.5rem 0}
+input,select{font:inherit;padding:.55rem .7rem;color:var(--text);background:var(--panel);border:1px solid var(--border-strong);border-radius:4px;accent-color:var(--accent)}
+input::placeholder{color:var(--muted)}input:focus,select:focus{outline:2px solid var(--accent);outline-offset:1px}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:4px;padding:1rem;margin:.75rem 0}.card:hover{border-color:rgba(200,148,30,.45)}.card h2{font-size:1.15rem;margin:0 0 .4rem}
+.card h2 a,.summary a{color:var(--accent-hi);text-decoration:none}.card h2 a:hover,.summary a:hover{text-decoration:underline}
+.tags{display:flex;flex-wrap:wrap;gap:.35rem;margin-top:.6rem}.tag{background:rgba(200,148,30,.12);border:1px solid rgba(200,148,30,.22);color:var(--soft);border-radius:3px;padding:.1rem .55rem;font-size:.85rem}
+.summary img,.summary video{max-width:100%;max-height:180px;height:auto;object-fit:contain;vertical-align:middle}.summary blockquote{margin:.5rem 0;padding-left:.8rem;border-left:3px solid rgba(200,148,30,.55)}
+.hidden{display:none}a{color:var(--accent-hi)}
 </style>
 <h1>WARNO Devblogs Index</h1><p class="muted">Generated __GENERATED__. Filter by title, division, article type, or DLC.</p>
 <div class="controls"><input id="q" type="search" placeholder="Search title and tags">
