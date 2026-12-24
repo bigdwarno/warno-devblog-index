@@ -54,6 +54,15 @@ python warno_devblogs.py --test-mode
 
 The article title and text are sent to TypeSafe's Jev API for tagging.
 
+## Code layout
+
+- `warno_devblogs.py` is the command-line entry point.
+- `warno_index/catalog.py` contains division and DLC tags, aliases, and country mappings.
+- `warno_index/steam_content.py` fetches Steam announcements and handles their content.
+- `warno_index/tagging.py` builds Jev questions, tags articles, and caches responses.
+- `warno_index/rendering.py` builds the HTML index.
+- `warno_index/cli.py` coordinates the command-line run.
+
 ## License
 
 This project is distributed under the MIT License. See [LICENSE](LICENSE).
